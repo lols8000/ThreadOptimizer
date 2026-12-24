@@ -1,0 +1,38 @@
+# Python e dependências
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+venv/
+.venv/
+
+# Empacotamento
+/build/
+/dist/
+*.exe
+/ThreadOptimizer*.spec
+!/ThreadOptimizer_V17_2.spec
+
+# Preferências, diagnósticos e histórico local
+/config.json
+logs/
+*.log
+*.log.*
+/docs/log-analysis-*.md
+/docs/improvement-plan.md
+/relatorio*.json
+.env
+.env.*
+*.dmp
+*.pem
+*.key
+*.pfx
+
+# Ferramentas locais
+/.qzzar-knowledge/
+/qzzar-knowledge.json
+/AGENTS.md
+.vscode/
+.idea/
+Thumbs.db

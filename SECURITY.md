@@ -1,0 +1,18 @@
+# Segurança e privacidade
+
+## Dados locais
+
+O ThreadOptimizer grava telemetria local em texto. Logs e relatórios podem revelar horários, nomes de executáveis, caminhos de usuário, identificadores de processos, consumo de recursos e falhas. As preferências podem conter a lista de aplicativos de interesse. O diagnóstico usa identificadores abreviados, o que não garante anonimato.
+
+- Para reduzir detalhes coletados, desmarque **Registrar os 5 maiores consumidores sob pressão**. Isso preserva as métricas gerais e o diagnóstico manual.
+- Guarde os logs em uma pasta com acesso restrito. Consulte [locais e retenção](docs/diagnostico.md). Cópias manuais e relatórios exportados ficam fora da rotação.
+- Para relatar uma falha comum, prefira versão, intervalo relativo, passos, métricas agregadas e mensagens sanitizadas. Substitua nomes por exemplos fictícios. Não envie logs brutos, arquivos de configuração, despejos de memória ou capturas com dados pessoais.
+- Antes de compartilhar uma compilação, confira se a pasta é nova e está sem dados de execução. As exclusões do Git não removem informações de arquivos compactados.
+
+## Permissões e reversão
+
+Use uma conta comum para observar. O início no login afeta o usuário atual. A consulta e as operações de compressão usam elevação e podem envolver uma configuração global. Confira a origem do executável antes de confirmar qualquer solicitação. Siga o [guia de reversão](docs/uso.md#compressão-e-limpeza) antes de remover preferências.
+
+## Relatar uma vulnerabilidade
+
+Se a opção de relato privado estiver habilitada na aba **Security** do repositório, use esse canal. Caso contrário, solicite ao responsável um canal privado sem expor detalhes de exploração em uma issue pública. Inclua a versão afetada, as condições necessárias, o impacto e uma reprodução mínima com dados fictícios.
