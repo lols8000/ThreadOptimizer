@@ -25,11 +25,11 @@ $py = '.\.venv\Scripts\python.exe'
 if ($LASTEXITCODE) { throw 'Falha ao instalar as dependências' }
 & $py -B -m unittest discover -s tests
 if ($LASTEXITCODE) { throw 'Falha na suíte' }
-if (Test-Path .\dist\ThreadOptimizer_V17_2) { throw 'Use uma nova pasta de saída para preservar os logs' }
-& $py -B -m PyInstaller --distpath dist --workpath build\V17_2 ThreadOptimizer_V17_2.spec
+if (Test-Path .\dist\ThreadOptimizer_V17_3) { throw 'Use uma nova pasta de saída para preservar os logs' }
+& $py -B -m PyInstaller --distpath dist --workpath build\V17_3 ThreadOptimizer_V17_3.spec
 ```
 
-O resultado fica em `dist\ThreadOptimizer_V17_2\`. Copie **a pasta inteira**, com `ThreadOptimizer_V17_2.exe` e `_internal`. Para distribuir, use uma compilação nova, antes da primeira execução, sem logs ou preferências. Execute o aplicativo na pasta definitiva antes de marcar o início com o Windows.
+O resultado fica em `dist\ThreadOptimizer_V17_3\`. Copie **a pasta inteira**, com `ThreadOptimizer_V17_3.exe` e `_internal`. Para distribuir, use uma compilação nova, antes da primeira execução, sem logs ou preferências. Execute o aplicativo na pasta definitiva antes de marcar o início com o Windows.
 
 ## Atualizar ou voltar
 

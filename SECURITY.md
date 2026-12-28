@@ -13,6 +13,8 @@ O ThreadOptimizer grava telemetria local em texto. Logs e relatórios podem reve
 
 Use uma conta comum para observar. O início no login afeta o usuário atual. A consulta e as operações de compressão usam elevação e podem envolver uma configuração global. Confira a origem do executável antes de confirmar qualquer solicitação. Siga o [guia de reversão](docs/uso.md#compressão-e-limpeza) antes de remover preferências.
 
+O [alívio de memória](docs/uso.md#alívio-de-memória) exige consentimento separado. A limpeza do cache de arquivos é global e usa uma autorização pontual do Windows PowerShell. O alívio de um aplicativo não exige elevação. As duas operações são transitórias e não têm desfazer imediato. Revogue a opção automática no painel para impedir novas ações. O evento `memory_relief` omite nome, caminho e PID do alvo.
+
 ## Relatar uma vulnerabilidade
 
 Se a opção de relato privado estiver habilitada na aba **Security** do repositório, use esse canal. Caso contrário, solicite ao responsável um canal privado sem expor detalhes de exploração em uma issue pública. Inclua a versão afetada, as condições necessárias, o impacto e uma reprodução mínima com dados fictícios.

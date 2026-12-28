@@ -10,7 +10,8 @@ Use **Abrir logs** para achar o arquivo ativo `thread_optimizer.log` e suas cóp
 
 | Instalação | Pasta habitual |
 | --- | --- |
-| Pacote 17.2 no local de compilação | `dist\ThreadOptimizer_V17_2\logs` |
+| Pacote 17.3 no local de compilação | `dist\ThreadOptimizer_V17_3\logs` |
+| Pacote 17.2 anterior | `dist\ThreadOptimizer_V17_2\logs` |
 | Pacote 17.1 ao lado do executável antigo | `dist\logs` |
 | Código-fonte | `logs` na raiz |
 | Sem permissão no local principal | `%LOCALAPPDATA%\ThreadOptimizer\logs` |
@@ -23,7 +24,7 @@ Com o ambiente do [início rápido](../README.md#início-rápido), informe a pas
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
-$logs = '.\dist\ThreadOptimizer_V17_2\logs'
+$logs = '.\dist\ThreadOptimizer_V17_3\logs'
 & $py -B tools\analyze_memory.py $logs | Set-Content -Encoding utf8 .\relatorio.json
 $r = Get-Content -Raw .\relatorio.json | ConvertFrom-Json
 $r | Select-Object first,last,files,samples,invalid_lines
@@ -59,6 +60,21 @@ Os filtros são inclusivos e seguem a hora escrita no arquivo. Substitua o inter
 | `monitor_stopped` | `pending_restore` indica ajustes ainda acompanhados no encerramento |
 
 `disk_peak_ms` é a maior média de leitura ou escrita observada desde a amostra anterior. `system_read_latency_ms` e `system_write_latency_ms` refletem a última leitura do volume do Windows. Verifique `paging_age_seconds` e `disk_queue_avg`. `null` significa indisponível. `process_private_mib`, `process_rss_mib`, `process_handles` e `process_threads` descrevem o próprio monitor.
+
+## Avaliar uma limpeza
+
+O evento `memory_relief` identifica a ação (`trim` ou `file_cache`), a origem (`automatic`) e o resultado. O relatório mostra as contagens por resultado e os últimos 20 eventos. Nas versões anteriores esse bloco pode vir vazio.
+
+```powershell
+$r.memory_relief | ConvertTo-Json -Depth 8
+```
+
+- `applied` confirma a chamada aceita pelo Windows. `rss_decrease_mib` mede a redução da memória residente do processo quando disponível. `available_delta_mib` é a variação da RAM disponível no computador inteiro e pode ser negativa. As duas grandezas não devem ser somadas.
+- `following_minute` resume as amostras da mesma sessão no minuto seguinte. Observe `disk_peak_ms`, `page_reads_per_sec` e `ram_available_mib`. Se houver poucas amostras, repita a análise após mais tempo de observação. Uma variação simultânea não estabelece causalidade.
+- `memclean` indica o outro utilitário em execução. `disk`, `paging` e `no_counters` impedem uma ação em condições incertas. `no_target` indica ausência de candidato elegível. `changed` e `expired` invalidam a prévia.
+- `permission` e `cancelled` indicam falta de permissão e cancelamento. `unknown` indica que o pedido já foi enviado e o resultado não foi confirmado. Aguarde antes de tentar outra vez.
+
+Os campos `ram_min_percent`, `ram_mean_percent`, `ram_max_percent` e `ram_samples` acumulam as leituras da observação atual. A simulação `policy_replay` trata a proteção de memória e a limpeza interna. Ela não simula o estado das janelas nem ações externas.
 
 ## Se a lentidão persistir
 

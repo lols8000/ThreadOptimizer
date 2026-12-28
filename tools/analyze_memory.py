@@ -146,6 +146,27 @@ def replay(samples):
     return counts
 
 
+def relief_summary(events, samples):
+    """Compare the first minute after a request to its own session, without inferring causality."""
+    recent = []
+    for item in events[-20:]:
+        row = {key: item.get(key) for key in (
+            "at", "action", "automatic", "result", "available_delta_mib", "rss_decrease_mib"
+        )}
+        if item.get("result") == "applied":
+            start = _date(item["at"])
+            nearby = [s for s in samples if s["session"] == item["session"]
+                      and 0 < (_date(s["at"]) - start).total_seconds() <= 60]
+            row["following_minute"] = {
+                "samples": len(nearby),
+                "disk_peak_ms": max((v for s in nearby if (v := peak_latency(s)) is not None), default=None),
+                "page_reads_per_sec": summarize(s.get("page_reads_per_sec") for s in nearby),
+                "ram_available_mib": summarize(s.get("ram_available_mib") for s in nearby),
+            }
+        recent.append(row)
+    return {"outcomes": Counter(r.get("result", "unknown") for r in events), "last_20": recent}
+
+
 def analyze(directory: Path, until=None, *, since=None):
     files = sorted((p for p in directory.glob("thread_optimizer.log*")
                     if re.fullmatch(r"thread_optimizer\.log(?:\.\d+)?", p.name)),
@@ -153,6 +174,7 @@ def analyze(directory: Path, until=None, *, since=None):
     events, issues, leaders, launches = Counter(), Counter(), Counter(), Counter()
     samples, diagnostics, invalid, recovered = [], [], 0, 0
     markers = []
+    relief = []
     session_by_pid = Counter()
     complete_leaders = Counter()
     complete_peaks = defaultdict(float)
@@ -191,6 +213,8 @@ def analyze(directory: Path, until=None, *, since=None):
                     data.update(at=timestamp, line=f"{path.name}:{number}", pid=pid, session=session)
                     if key == "runtime_sample":
                         samples.append(data)
+                    elif key == "memory_relief":
+                        relief.append(data)
                     elif key == "memory_pressure_diagnostic":
                         diagnostics.append(data)
                         for i, app in enumerate(data.get("top_apps_total", [])):
@@ -208,8 +232,9 @@ def analyze(directory: Path, until=None, *, since=None):
                 if level != "INFO":
                     issues[f"{level} {key}"] += 1
     if not samples:
-        if markers:
+        if markers or relief:
             return {"first": first, "last": last, "samples": 0, "events": events,
+                    "memory_relief": relief_summary(relief, []),
                     "slowdown_markers": marker_summary(markers, [])}
         raise ValueError("No runtime samples in this time range")
 
@@ -229,6 +254,7 @@ def analyze(directory: Path, until=None, *, since=None):
     high_commit = [s for s in samples if (s.get("commit_percent") or 0) >= 90]
     blind = [s for s in high_commit if s["ram_percent"] < 85]
     return {
+        "memory_relief": relief_summary(relief, samples),
         "policy_replay": replay(samples),
         "session_trends": session_trends(samples), "disk": disk_summary(samples),
         "slowdown_markers": marker_summary(markers, samples),

@@ -1,4 +1,4 @@
-# Arquitetura da versão 17.2
+# Arquitetura da versão 17.3
 
 [Início](../README.md) · [Operação](uso.md) · [Diagnóstico](diagnostico.md)
 
@@ -52,8 +52,18 @@ O coletor assíncrono consulta os contadores a cada 5 s e considera o maior valo
 
 Durante a restrição de disco, a varredura automática é suspensa e o diagnóstico manual continua disponível. O resumo de 15 s pode conter um pico sem que a proteção tenha sido ativada.
 
+## Limpeza externa opcional
+
+A referência funcional é o [Memory Cleaner 3.00](https://www.koshyjohn.com/software/memclean/). A implementação do ThreadOptimizer usa as APIs documentadas do Windows e não depende do executável de terceiros.
+
+- [memory_cleaner.py](../core/memory_cleaner.py) calcula estatísticas incrementais em espaço constante e usa o ciclo de 15 s já existente. A política de 80% para alívio opcional é independente da proteção geral de 85%. Acima de 40 s entre leituras, a sequência é reiniciada. A varredura é assíncrona e compartilha a trava do diagnóstico sem formar fila.
+- [windows_cleanup.py](../core/windows_cleanup.py) avalia até 64 PIDs de janelas minimizadas com orçamento cooperativo de 200 ms. Exige o mesmo usuário, todas as janelas visíveis do processo minimizadas e pelo menos 128 MiB residentes. Exclui o primeiro plano, o monitor, processos críticos, executáveis do diretório do Windows e aplicativos de interesse. A automação compara dois registros separados por 10 a 40 s e admite até 100 ms de CPU no intervalo. A identidade é validada pelo PID e instante de criação no mesmo identificador usado por [EmptyWorkingSet](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-emptyworkingset).
+- [file_cache.py](../core/file_cache.py) limita a elevação a um processo pontual. Após a confirmação, o auxiliar aguarda um sinal do monitor, que repete as verificações. Sem esse sinal, expira sem limpar. [SetSystemFileCacheSize](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-setsystemfilecachesize) usa os dois valores de descarte e flags zero. O monitor não obtém privilégios administrativos.
+- As duas operações exigem dados com até 10 s, latências de leitura e escrita abaixo de 25 ms, menos de 50 leituras de paginação por segundo, ausência de proteção de disco e nenhum pico de 50 ms ou mais nos últimos 15 s. Também são bloqueadas quando `MemClean.exe` aparece na verificação. Esses limites operacionais podem ser avaliados pelos logs.
+- O [conjunto residente](https://learn.microsoft.com/en-us/windows/win32/memory/working-set) pode voltar a crescer assim que o programa voltar a usar as páginas. Não há restauração instantânea da residência anterior.
+
 ## Reversibilidade e limites
 
 O controlador confere PID e instante de criação para reduzir o risco de atuar em outro processo após a reutilização do PID. Ele registra os valores que conseguiu alterar. Uma restauração pendente bloqueia novos ajustes. São permitidas três tentativas regulares e uma final ao encerrar o controlador. Falta de permissão e término abrupto podem impedir a confirmação.
 
-O esquema de telemetria é o **4**. Uma fila de 256 registros separa o produtor da gravação. Com pelo menos 16 registros na fila, mensagens de 512 caracteres ou mais podem ser comprimidas em memória se houver economia. O arquivo continua em texto. Se a fila lotar, o produtor pode descartar eventos para evitar bloquear o painel. Essa compressão é independente do recurso de memória do Windows.
+O esquema de telemetria é o **5**. Uma fila de 256 registros separa o produtor da gravação. Com pelo menos 16 registros na fila, mensagens de 512 caracteres ou mais podem ser comprimidas em memória se houver economia. O arquivo continua em texto. Se a fila lotar, o produtor pode descartar eventos para evitar bloquear o painel. Essa compressão é independente do recurso de memória do Windows.

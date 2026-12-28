@@ -11,16 +11,18 @@ $py = '.\.venv\Scripts\python.exe'
 
 Para repetir apenas os cenários de sessão longa, use `& $py -B -m unittest discover -s tests -p 'test_long_sessions.py' -v`. Os testes de compressão simulam as mudanças no PowerShell. Investigue separadamente falhas de inicialização desse processo e falhas nas asserções da política.
 
+Os testes de [limpeza de memória](tests/test_memory_cleaner.py) simulam a redução de memória residente, o auxiliar de cache, o cancelamento e os bloqueios. Não esvazie o cache real para executar a suíte.
+
 ## Teste curto do pacote
 
 Gere a distribuição conforme o [guia de compilação](docs/instalacao.md#gerar-a-pasta-do-aplicativo). Use uma cópia de teste em pasta nova. O modo de verificação usa uma trava própria e mantém ajustes de foco desligados. Ele ainda produz logs locais.
 
 ```powershell
-$exe = (Resolve-Path .\dist\ThreadOptimizer_V17_2\ThreadOptimizer_V17_2.exe).Path
+$exe = (Resolve-Path .\dist\ThreadOptimizer_V17_3\ThreadOptimizer_V17_3.exe).Path
 $p = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList '--startup','--exit-after','6' -PassThru
 if (-not $p.WaitForExit(30000)) { throw 'O aplicativo não encerrou no prazo' }
 if ($p.ExitCode -ne 0) { throw "Falha no pacote ($($p.ExitCode))" }
-Get-Content .\dist\ThreadOptimizer_V17_2\logs\thread_optimizer.log -Tail 30
+Get-Content .\dist\ThreadOptimizer_V17_3\logs\thread_optimizer.log -Tail 30
 ```
 
 Confira `application_launch`, `monitor_stopped` sem restauração pendente e `application_exit` na execução atual. Esse teste cobre inicialização e saída. Para avaliar impacto durante o uso, faça a [comparação de sessões](docs/diagnostico.md).

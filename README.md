@@ -1,6 +1,6 @@
 # ThreadOptimizer
 
-**Windows · versão 17.2 · Python 3.14**
+**Windows · versão 17.3 · Python 3.14**
 
 O ThreadOptimizer acompanha memória, paginação, CPU e latência de disco para investigar lentidão durante sessões longas. Quando detecta pressão, reduz o próprio trabalho e suspende os ajustes opcionais do aplicativo em foco.
 
@@ -27,12 +27,14 @@ py -3.14 -m venv .venv
 | Recurso | Primeira execução sem preferências |
 | --- | --- |
 | Observação e diagnóstico | Abertura manual aguarda o início. Sob pressão, o diagnóstico automático registra até cinco consumidores. |
-| Limpeza automática | Ligada, limitada aos caches do próprio monitor. |
+| Limpeza de caches internos | Ligada, limitada aos dados reconstruíveis do monitor. |
+| Alívio de memória residente | [Manual com prévia ou automático opcional](docs/uso.md#alívio-de-memória). Automação desligada por padrão. |
+| Cache de arquivos do Windows | Somente manual com prévia e autorização de administrador. |
 | Prioridade, afinidade, EcoQoS e prioridade de memória | Desligados. Quando habilitados, o controlador tenta restaurar os valores ao trocar de foco, pausar ou sair. |
 | Inicialização com o Windows | Exige cadastro pelo usuário e vale para a conta atual. |
 | Compressão de memória do Windows | Alteração global, com autorização de administrador e confirmação separada. |
 
-O aplicativo não encerra programas para liberar RAM, não ajusta a GPU e não faz overclock. Os registros ajudam a investigar causas possíveis. Uma amostra isolada não explica um congelamento.
+Com `MemClean.exe` ativo, a versão 17.3 suspende as duas operações externas de limpeza para evitar sobreposição. A observação continua. O aplicativo não encerra programas para liberar RAM, não ajusta a GPU e não faz overclock. Os registros ajudam a investigar causas possíveis. Uma amostra isolada não explica um congelamento.
 
 ## Documentação
 

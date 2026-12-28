@@ -7,6 +7,7 @@ import psutil
 import win32pdh
 
 from core.disk_policy import DiskPolicy, POLL_SECONDS, STALE_SECONDS, latency_ms
+from core.memory_cleaner import MemoryCleaner, RamStats, io_blocked
 from core.memory_policy import PressurePolicy
 from core.windows_memory import MIB, PagingCounters, ScanStats, process_memory
 
@@ -105,12 +106,16 @@ class AutoPurgeWorker:
         self._clock = clock
         self._policy = PressurePolicy()
         self._scan_lock = threading.Lock()
+        self.cleaner = MemoryCleaner(self._scan_lock, self._cleanup_blocked)
+        self.ram_stats = RamStats()
+        self.on_memory_sample = None
         self._diagnostic_thread = None
         self._stop_event = threading.Event()
         self.disk_callback = disk_callback
         self.disk_busy = False
         self._paging_lock = threading.Lock()
         self._peak_ms = None
+        self._io_block_until = 0
         self._paging_thread = None
         self._paging_generation = None
         self._paging = None
@@ -130,8 +135,11 @@ class AutoPurgeWorker:
         with self._paging_lock:
             self._stop_event = threading.Event()
             self._paging = self._peak_ms = None
+            self._io_block_until = 0
             self.disk_busy = False
         self._policy = PressurePolicy()
+        self.ram_stats = RamStats()
+        self.cleaner.begin(self._stop_event)
         self.running = True
         self.worker_thread = threading.Thread(target=self._run, name="runtime-telemetry", daemon=True)
         self.worker_thread.start()
@@ -179,6 +187,8 @@ class AutoPurgeWorker:
                     if stop.is_set() or stop is not self._stop_event:
                         return
                     self._paging = (now, values)
+                    if latency is not None and latency >= 50:
+                        self._io_block_until = now + 15
                     if latency is not None and (self._peak_ms is None or latency > self._peak_ms):
                         self._peak_ms = latency
                     self._publish_disk(active, latency, "latency" if latency is not None else "unavailable")
@@ -186,6 +196,16 @@ class AutoPurgeWorker:
                     break
         finally:
             counters.close()
+
+    def _cleanup_blocked(self):
+        # Read the newest counters without consuming the interval peak or starting PDH.
+        with self._paging_lock:
+            if not self.running or not self._paging:
+                return "no_counters"
+            timestamp, values = self._paging
+            if time.monotonic() < self._io_block_until:
+                return "disk"
+            return io_blocked(time.monotonic() - timestamp, values, self.disk_busy)
 
     def _latest_paging(self):
         # Never wait on PDH. A previous session may still be finishing a read.
@@ -390,6 +410,7 @@ class AutoPurgeWorker:
                     "process_cpu_percent": proc_cpu_val,
                     "process_cpu_percent_normalized": proc_cpu_norm,
                     "ram_percent": round(memory.percent, 2),
+                    **self.ram_stats.add(memory.percent),
                     "ram_available_mib": round(memory.available / 1048576.0, 1),
                     "ram_used_mib": round(memory.used / 1048576.0, 1),
                     **paging,
@@ -414,6 +435,9 @@ class AutoPurgeWorker:
 
                 log_runtime_sample("telemetry", **sample_payload)
                 sample_index += 1
+                if self.on_memory_sample:
+                    self.on_memory_sample(sample_payload)
+                self.cleaner.observe(memory.percent)
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 logger.exception("telemetry_process_sample_failed")
             except Exception:

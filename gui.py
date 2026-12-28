@@ -81,6 +81,7 @@ class App(ctk.CTk):
         super().__init__()
 
         self.instance_guard = instance_guard
+        self._verifying = verifying
         self._ui_lock = threading.Lock()
         self._ui_pending = {}
         self._deferred_labels = {}
@@ -111,7 +112,14 @@ class App(ctk.CTk):
         self.monitor.auto_purge_worker.detailed_diagnostic_enabled = self.detailed_diagnostic_opt_in
         self.cleanup_var = ctk.BooleanVar(value=self._config.get("auto_cleanup", True) is True)
         self.detail_var = ctk.BooleanVar(value=self.detailed_diagnostic_opt_in)
-        self.monitor.auto_purge_worker.auto_cleanup_enabled = self.cleanup_var.get()
+        worker = self.monitor.auto_purge_worker
+        worker.auto_cleanup_enabled = self.cleanup_var.get()
+        self.trim_var = ctk.BooleanVar(value=self._config.get("trim_minimized_opt_in") is True)
+        self.cleaner = worker.cleaner
+        self.cleaner.excluded = lambda: {name.casefold() for name in tuple(self.fixed_apps)}
+        self.cleaner.on_result = lambda data: self._post_ui("relief", self._show_relief, data)
+        self.cleaner.set_automatic(self.trim_var.get())
+        worker.on_memory_sample = lambda data: self._post_ui("ram_stats", self._show_ram_stats, data)
 
         logger.info(
             "ui_initialized version=%s startup_mode=%s vip_apps=%d priority_opt_in=%s hardware_boost_opt_in=%s log_path=%s",
@@ -258,6 +266,8 @@ class App(ctk.CTk):
         self.graph_status_label.pack()
         self.auto_purge_label = ctk.CTkLabel(self.stats_frame, text="Aguardando medição de memória", text_color="#4CC9F0")
         self.auto_purge_label.pack()
+        self.ram_stats_label = ctk.CTkLabel(self.stats_frame, text="", text_color="gray88")
+        self.ram_stats_label.pack()
         self.ram_cache_label = ctk.CTkLabel(self.stats_frame, text="Amostras a cada 15 segundos", text_color="gray85")
         self.ram_cache_label.pack()
         self.power_label = ctk.CTkLabel(self.stats_frame, text="Energia do sistema preservada", text_color="gray75")
@@ -265,6 +275,27 @@ class App(ctk.CTk):
 
         memory_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
         memory_frame.grid(row=10, column=0, padx=15, pady=4, sticky="ew")
+        relief_frame = ctk.CTkFrame(memory_frame, fg_color="transparent")
+        relief_frame.pack(fill="x", pady=(0, 2))
+        relief_frame.grid_columnconfigure((0, 1), weight=1)
+        self.trim_btn = ctk.CTkButton(
+            relief_frame, text="Aliviar app minimizado…", command=lambda: self._preview_relief("trim"),
+        )
+        self.trim_btn.grid(row=0, column=0, padx=(0, 3), sticky="ew")
+        self.cache_btn = ctk.CTkButton(
+            relief_frame, text="Cache de arquivos…", command=lambda: self._preview_relief("file_cache"),
+        )
+        self.cache_btn.grid(row=0, column=1, padx=(3, 0), sticky="ew")
+        self.relief_label = ctk.CTkLabel(
+            memory_frame, text="Alívio automático ligado." if self.trim_var.get() else "Limpeza manual com prévia.",
+            wraplength=420, text_color="gray75",
+        )
+        self.relief_label.pack(pady=2)
+        self.trim_cb = ctk.CTkCheckBox(
+            memory_frame, text="Aliviar um app minimizado sob pressão de RAM (≥ 80%)",
+            variable=self.trim_var, command=self._toggle_trim,
+        )
+        self.trim_cb.pack(anchor="w", pady=3)
         self.cleanup_cb = ctk.CTkCheckBox(
             memory_frame, text="Limpar caches do monitor sob pressão", variable=self.cleanup_var,
             command=self._memory_options,
@@ -287,7 +318,7 @@ class App(ctk.CTk):
         # Lista VIP
         self.fixed_label = ctk.CTkLabel(
             self.main_frame,
-            text="Aplicativos de interesse (classificação de perfil):",
+            text="Aplicativos de interesse e protegidos contra limpeza:",
             font=ctk.CTkFont(weight="bold"),
         )
         self.fixed_label.grid(row=11, column=0, padx=15, pady=(2, 2), sticky="w")
@@ -329,7 +360,8 @@ class App(ctk.CTk):
 
         if verifying:
             for control in (self.priority_cb, self.startup_cb, self.hardware_boost_cb, self.cleanup_cb,
-                            self.details_cb, self.compression_btn, self.add_btn):
+                            self.details_cb, self.compression_btn, self.add_btn, self.trim_btn,
+                            self.cache_btn, self.trim_cb):
                 control.configure(state="disabled")
         if self.instance_guard is not None:
             self.after(500, self._poll_single_instance_activation)
@@ -363,9 +395,9 @@ class App(ctk.CTk):
         for key, (callback, args) in pending.items():
             if self._closing:
                 return
-            if key in ("focus", "stats", "memory", "leader") and not self.is_running:
+            if key in ("focus", "stats", "memory", "leader", "ram_stats") and not self.is_running:
                 continue
-            if key in ("focus", "stats") and self.state() == "withdrawn":
+            if key in ("focus", "stats", "ram_stats") and self.state() == "withdrawn":
                 self._deferred_labels[key] = (callback, args)
                 continue
             try:
@@ -389,6 +421,100 @@ class App(ctk.CTk):
             messagebox.showwarning("Preferências", "A escolha vale apenas nesta sessão. Falha ao salvar.", parent=self)
         logger.info("memory_preferences cleanup=%s diagnostics=%s",
                     worker.auto_cleanup_enabled, worker.detailed_diagnostic_enabled)
+
+    def _show_ram_stats(self, sample):
+        def fmt(key, unit=" MiB"):
+            value = sample.get(key)
+            return "—" if value is None else f"{value:.1f}{unit}"
+
+        self.ram_stats_label.configure(text=(
+            f"RAM   mín. {sample['ram_min_percent']:.1f}%   ·   média {sample['ram_mean_percent']:.1f}%"
+            f"   ·   máx. {sample['ram_max_percent']:.1f}%\n"
+            f"Disponível {fmt('ram_available_mib')}   ·   Arquivo de paginação {fmt('swap_percent', '%')}\n"
+            f"Comprometida {fmt('commit_total_mib')} / {fmt('commit_limit_mib')}"
+        ))
+
+    def _toggle_trim(self):
+        enabled = self.trim_var.get()
+        if self._verifying:
+            self.trim_var.set(False)
+            return
+        if enabled and not messagebox.askyesno(
+            "Alívio automático de RAM",
+            "Permitir reduzir a memória residente de um aplicativo minimizado e pouco ativo após "
+            "três leituras com RAM a partir de 80%?\n\n"
+            "Uma ação por episódio, com intervalo mínimo de 5 minutos. O app em foco e os aplicativos "
+            "de interesse ficam protegidos. O cache de arquivos não será alterado.\n\n"
+            "Ao reabrir o aplicativo, pode haver lentidão para recarregar páginas. Não há como "
+            "desfazer uma limpeza. Desmarque para impedir novas ações. A opção vale nos próximos inícios.",
+            parent=self, default="no",
+        ):
+            self.trim_var.set(False)
+            return
+        self._config["trim_minimized_opt_in"] = enabled
+        self.cleaner.set_automatic(enabled)
+        self.relief_label.configure(text="Alívio ligado, suspenso enquanto o MemClean estiver ativo."
+                                    if enabled else "Alívio automático desligado.")
+        if not self.save_config():
+            messagebox.showwarning("Preferências", "Falha ao salvar. Confira a opção no próximo início.", parent=self)
+
+    def _preview_relief(self, action):
+        if self._verifying or self._closing:
+            return
+        if self.state() == "withdrawn":
+            self._restore_window_foreground()
+        if not self.is_running:
+            messagebox.showinfo("Limpeza de memória", "Inicie a observação e aguarde a leitura do disco.", parent=self)
+            return
+        self.relief_label.configure(text="Conferindo disco e aplicativos…")
+        self.cleaner.preview(action, lambda item: self._post_ui("relief_preview", self._confirm_relief, item))
+
+    def _confirm_relief(self, item):
+        if not self.is_running or item.session.is_set() or self._closing or self._verifying:
+            return
+        if item.target:
+            prompt = (f"Reduzir a memória residente de {item.target.name} (PID {item.target.pid})?\n"
+                      f"Uso atual de {item.target.rss / 1048576:.0f} MiB. O programa continuará aberto.")
+        else:
+            prompt = ("Pedir ao Windows para esvaziar o cache de arquivos do sistema inteiro, uma única vez? "
+                      "O Windows pedirá autorização de administrador. Nenhum arquivo será apagado.")
+        confirmed = messagebox.askyesno(
+            "Limpeza de memória", prompt + "\n\nIsso pode causar novas leituras e lentidão. As páginas "
+            "voltam sob demanda. Não há desfazer nem garantia de ganho. A prévia vale por 30 segundos.",
+            parent=self, default="no",
+        )
+        if confirmed:
+            self.relief_label.configure(text="Aguardando o Windows…")
+        self.cleaner.confirm(item, confirmed)
+
+    def _show_relief(self, data):
+        result = data["result"]
+        messages = {
+            "disk": "Disco ocupado. Limpeza suspensa.",
+            "paging": "Paginação intensa. Limpeza suspensa.",
+            "no_counters": "Aguardando medições recentes do disco e da paginação.",
+            "memclean": "MemClean ativo. Limpeza suspensa para evitar ações simultâneas.",
+            "no_target": "Nenhum app minimizado elegível com pelo menos 128 MiB.",
+            "busy": "Diagnóstico ou limpeza em andamento.",
+            "stopped": "Observação ou permissão interrompida.",
+            "changed": "O aplicativo mudou de estado. Solicite nova prévia.",
+            "expired": "A prévia expirou. Solicite outra.",
+            "recovered": "A pressão de RAM já passou.",
+            "permission": "O Windows não concedeu a permissão necessária.",
+            "failed": "Falha ao executar. Consulte o log.",
+            "unknown": "O Windows não confirmou o resultado. Evite repetir a ação.",
+            "cancelled": "Limpeza cancelada.",
+            "cooldown": "Aguarde 5 minutos após a última limpeza.",
+        }
+        if result == "applied":
+            text = "Ação concluída"
+            if data.get("rss_decrease_mib") is not None:
+                text += f"   ·   Redução residente {data['rss_decrease_mib']:.1f} MiB"
+            if data.get("available_delta_mib") is not None:
+                text += f"   ·   RAM disponível {data['available_delta_mib']:+.1f} MiB"
+        else:
+            text = messages.get(result, "Consulte o log de memória.")
+        self.relief_label.configure(text=text)
 
     def _queue_memory(self, state, text):
         self._post_ui("memory" if state else "leader", self._show_memory, state, text)
@@ -716,6 +842,8 @@ class App(ctk.CTk):
         self._post_ui("combo", self._update_combo, apps)
 
     def _update_combo(self, sorted_apps):
+        if "memclean.exe" in sorted_apps:
+            self.relief_label.configure(text="MemClean ativo. Alívio externo suspenso para evitar duas limpezas.")
         self.refresh_combo_btn.configure(state='normal')
         self.app_combo.configure(values=sorted_apps or ['Nenhum processo disponível'])
         self.app_combo.set("Selecione um processo...")
@@ -810,6 +938,7 @@ class App(ctk.CTk):
             self.graph_status_label.configure(text="Observação pausada")
             self.auto_purge_label.configure(text="Medições pausadas")
             self.ram_cache_label.configure(text="")
+            self.ram_stats_label.configure(text="")
             logger.info("optimization_state_changed active=false")
 
     def mark_slowdown(self, icon=None, item=None):
@@ -837,6 +966,12 @@ class App(ctk.CTk):
         menu = pystray.Menu(
             pystray.MenuItem('Abrir Painel', self.show_window, default=True),
             pystray.MenuItem('Marcar lentidão agora', self.mark_slowdown),
+            pystray.MenuItem('Aliviar app minimizado…',
+                             lambda icon, item: self._post_ui("relief_request", self._preview_relief, "trim"),
+                             enabled=not self._verifying),
+            pystray.MenuItem('Cache de arquivos…',
+                             lambda icon, item: self._post_ui("relief_request", self._preview_relief, "file_cache"),
+                             enabled=not self._verifying),
             pystray.MenuItem('Pausar/Retomar', self._tray_toggle_optimization),
             pystray.MenuItem('Prévia & Rollback', lambda icon, item: self._post_ui("preview", self.show_optimization_preview)),
             pystray.MenuItem('Abrir pasta de logs', lambda icon, item: self.open_logs()),
