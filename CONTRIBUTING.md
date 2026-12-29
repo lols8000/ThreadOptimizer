@@ -18,14 +18,14 @@ Os testes de [limpeza de memória](tests/test_memory_cleaner.py) simulam a redu�
 Gere a distribuição conforme o [guia de compilação](docs/instalacao.md#gerar-a-pasta-do-aplicativo). Use uma cópia de teste em pasta nova. O modo de verificação usa uma trava própria e mantém ajustes de foco desligados. Ele ainda produz logs locais.
 
 ```powershell
-$exe = (Resolve-Path .\dist\ThreadOptimizer_V17_3\ThreadOptimizer_V17_3.exe).Path
-$p = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList '--startup','--exit-after','6' -PassThru
-if (-not $p.WaitForExit(30000)) { throw 'O aplicativo não encerrou no prazo' }
+$exe = (Resolve-Path .\dist\ThreadOptimizer_V17_4\ThreadOptimizer_V17_4.exe).Path
+$p = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList '--startup','--exit-after','34' -PassThru
+if (-not $p.WaitForExit(60000)) { throw 'O aplicativo não encerrou no prazo' }
 if ($p.ExitCode -ne 0) { throw "Falha no pacote ($($p.ExitCode))" }
-Get-Content .\dist\ThreadOptimizer_V17_3\logs\thread_optimizer.log -Tail 30
+Get-Content .\dist\ThreadOptimizer_V17_4\logs\thread_optimizer.log -Tail 30
 ```
 
-Confira `application_launch`, `monitor_stopped` sem restauração pendente e `application_exit` na execução atual. Esse teste cobre inicialização e saída. Para avaliar impacto durante o uso, faça a [comparação de sessões](docs/diagnostico.md).
+Confira `application_launch`, `monitor_stopped` sem restauração pendente e `application_exit` na execução atual. Verifique a detecção de falhas recentes e duas amostras após o aquecimento. Mantenha o descarte de cache e a ação sobre programas de terceiros simulados na suíte. Para avaliar impacto durante o uso, faça a [comparação de sessões](docs/diagnostico.md).
 
 ## Critérios para alterações
 

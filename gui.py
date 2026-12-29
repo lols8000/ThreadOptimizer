@@ -10,7 +10,9 @@ from PIL import Image, ImageDraw
 import psutil
 import pystray
 
-from core import compression
+from core import compression, file_cache
+from core.memory_cleaner import Schedule
+from core.recovery import recent_watchdog
 from core.monitor import IGNORE_PROCESSES, SHELL_PROCESSES, ProcessMonitor
 from core.observability import get_logger, log_path
 from core.optimizer import SYSTEM_EXCLUDE, ThreadOptimizer
@@ -82,6 +84,9 @@ class App(ctk.CTk):
 
         self.instance_guard = instance_guard
         self._verifying = verifying
+        watchdog = recent_watchdog()
+        self._recovery = watchdog is not False
+        logger.info("watchdog_history recent=%s protected=%s", watchdog, self._recovery)
         self._ui_lock = threading.Lock()
         self._ui_pending = {}
         self._deferred_labels = {}
@@ -101,12 +106,12 @@ class App(ctk.CTk):
         self.priority_var = ctk.BooleanVar(value=self.priority_opt_in)
         self.hardware_boost_var = ctk.BooleanVar(value=self.hardware_boost_opt_in)
         self.optimizer = ThreadOptimizer()
-        self.optimizer.set_hardware_boost_opt_in(self.hardware_boost_opt_in)
+        self.optimizer.set_hardware_boost_opt_in(self.hardware_boost_opt_in and not self._recovery)
         self.monitor = ProcessMonitor(
             self.optimizer,
             self.get_fixed_apps,
-            lambda: self.priority_opt_in,
-            lambda: self.hardware_boost_opt_in,
+            lambda: self.priority_opt_in and not self._recovery,
+            lambda: self.hardware_boost_opt_in and not self._recovery,
         )
         self.monitor.set_panel_visible(not startup_mode)
         self.monitor.auto_purge_worker.detailed_diagnostic_enabled = self.detailed_diagnostic_opt_in
@@ -117,8 +122,11 @@ class App(ctk.CTk):
         self.trim_var = ctk.BooleanVar(value=self._config.get("trim_minimized_opt_in") is True)
         self.cleaner = worker.cleaner
         self.cleaner.excluded = lambda: {name.casefold() for name in tuple(self.fixed_apps)}
-        self.cleaner.on_result = lambda data: self._post_ui("relief", self._show_relief, data)
-        self.cleaner.set_automatic(self.trim_var.get())
+        self.cleaner.on_result = lambda data: self._post_ui("relief_" + data["action"], self._show_relief, data)
+        self.schedule_vars = {
+            key: ctk.BooleanVar(value=key.startswith("batch_") and self._config.get(key + "_opt_in") is True)
+            for key in vars(Schedule())
+        }
         worker.on_memory_sample = lambda data: self._post_ui("ram_stats", self._show_ram_stats, data)
 
         logger.info(
@@ -157,7 +165,15 @@ class App(ctk.CTk):
             justify="center",
             text_color="gray70",
         )
-        self.info_label.grid(row=1, column=0, padx=10, pady=2)
+        if self._recovery:
+            reason = "Tela azul 0x133 nas últimas 24 h" if watchdog else "Histórico de falhas indisponível"
+            self.recovery_btn = ctk.CTkButton(
+                self.main_frame, text=f"{reason} · Revisar proteção…", fg_color="#8A491F",
+                command=self._resume_after_watchdog,
+            )
+            self.recovery_btn.grid(row=1, column=0, padx=15, pady=5, sticky="ew")
+        else:
+            self.info_label.grid(row=1, column=0, padx=10, pady=2)
 
         self.status_label = ctk.CTkLabel(
             self.main_frame,
@@ -286,6 +302,33 @@ class App(ctk.CTk):
             relief_frame, text="Cache de arquivos…", command=lambda: self._preview_relief("file_cache"),
         )
         self.cache_btn.grid(row=0, column=1, padx=(3, 0), sticky="ew")
+        self.batch_btn = ctk.CTkButton(
+            relief_frame, text="Limpar processos em segundo plano…", command=lambda: self._preview_relief("batch"),
+        )
+        self.batch_btn.grid(row=1, column=0, columnspan=2, pady=(6, 0), sticky="ew")
+        settings = ctk.CTkFrame(memory_frame)
+        settings.pack(fill="x", pady=(6, 2))
+        settings.grid_columnconfigure(0, weight=1)
+        for col, label in enumerate(("Memory Cleaner", "RAM > 80%", "A cada 5 min")):
+            ctk.CTkLabel(settings, text=label, text_color="gray80").grid(row=0, column=col, padx=8, pady=3)
+        self.schedule_controls = {}
+        for row, (kind, label) in enumerate((("batch", "Processos"), ("cache", "Cache do Windows")), 1):
+            ctk.CTkLabel(settings, text=label).grid(row=row, column=0, padx=10, sticky="w")
+            for col, suffix in enumerate(("high", "timer"), 1):
+                key = f"{kind}_{suffix}"
+                box = ctk.CTkCheckBox(settings, text="", width=28, variable=self.schedule_vars[key],
+                                     command=lambda k=key: self._toggle_schedule(k))
+                box.grid(row=row, column=col, pady=4)
+                self.schedule_controls[key] = box
+        self.cache_allowed = not verifying and file_cache.has_quota_privilege()
+        if not self.cache_allowed:
+            for key in ("cache_high", "cache_timer"):
+                self.schedule_controls[key].configure(state="disabled")
+        hint = ("Cache automático disponível só nesta sessão." if self.cache_allowed else
+                "Cache automático exige uma sessão com permissão de administrador. "
+                "Use Cache de arquivos para um pedido manual.")
+        ctk.CTkLabel(settings, text=hint, wraplength=410, text_color="gray75").grid(
+            row=3, column=0, columnspan=3, padx=8, pady=(2, 6))
         self.relief_label = ctk.CTkLabel(
             memory_frame, text="Alívio automático ligado." if self.trim_var.get() else "Limpeza manual com prévia.",
             wraplength=420, text_color="gray75",
@@ -306,6 +349,12 @@ class App(ctk.CTk):
             variable=self.detail_var, command=self._memory_options,
         )
         self.details_cb.pack(anchor="w", pady=3)
+        self.quit_on_close_var = ctk.BooleanVar(value=self._config.get("quit_on_close") is True)
+        self.quit_on_close_cb = ctk.CTkCheckBox(
+            memory_frame, text="Sair ao fechar a janela em vez de manter na bandeja",
+            variable=self.quit_on_close_var, command=self._change_close_behavior,
+        )
+        self.quit_on_close_cb.pack(anchor="w", pady=3)
         self.compression_btn = ctk.CTkButton(
             memory_frame, text="Compressão de memória do Windows…", command=self._compression_options,
         )
@@ -358,10 +407,18 @@ class App(ctk.CTk):
         if not startup_mode:
             self.start_populating_apps()
 
+        self._external_controls = (
+            self.priority_cb, self.hardware_boost_cb, self.compression_btn, self.trim_btn,
+            self.cache_btn, self.batch_btn, self.trim_cb, *self.schedule_controls.values(),
+        )
+        if verifying or self._recovery:
+            for control in self._external_controls:
+                control.configure(state="disabled")
+            self.relief_label.configure(text="Proteção ativa. Ajustes de foco e limpezas externas suspensos.")
+        else:
+            self._apply_schedule()
         if verifying:
-            for control in (self.priority_cb, self.startup_cb, self.hardware_boost_cb, self.cleanup_cb,
-                            self.details_cb, self.compression_btn, self.add_btn, self.trim_btn,
-                            self.cache_btn, self.trim_cb):
+            for control in (self.startup_cb, self.cleanup_cb, self.details_cb, self.add_btn, self.quit_on_close_cb):
                 control.configure(state="disabled")
         if self.instance_guard is not None:
             self.after(500, self._poll_single_instance_activation)
@@ -428,15 +485,83 @@ class App(ctk.CTk):
             return "—" if value is None else f"{value:.1f}{unit}"
 
         self.ram_stats_label.configure(text=(
+            f"Em uso {fmt('ram_used_mib')} / {fmt('ram_total_mib')}   ·   Cache {fmt('system_cache_mib')}\n"
             f"RAM   mín. {sample['ram_min_percent']:.1f}%   ·   média {sample['ram_mean_percent']:.1f}%"
             f"   ·   máx. {sample['ram_max_percent']:.1f}%\n"
             f"Disponível {fmt('ram_available_mib')}   ·   Arquivo de paginação {fmt('swap_percent', '%')}\n"
-            f"Comprometida {fmt('commit_total_mib')} / {fmt('commit_limit_mib')}"
+            f"Comprometida {fmt('commit_total_mib')} / {fmt('commit_limit_mib')}  ({fmt('commit_percent', '%')})\n"
+            f"Picos   DPC {fmt('dpc_peak_percent', '%')}   ·   Interrupções {fmt('interrupt_peak_percent', '%')}"
         ))
+
+    def _apply_schedule(self):
+        schedule = Schedule(**{key: var.get() for key, var in self.schedule_vars.items()})
+        self.cleaner.set_schedule(schedule)
+        self.cleaner.set_automatic(self.trim_var.get() and not schedule.enabled)
+        self.trim_cb.configure(state="disabled" if schedule.enabled else "normal")
+        if schedule.enabled:
+            label = "Agenda ativa. Alívio de um app suspenso. Com MemClean aberto, a agenda aguarda."
+        elif self.trim_var.get():
+            label = "Alívio de um app ligado, suspenso enquanto o MemClean estiver ativo."
+        else:
+            label = "Limpeza manual com prévia."
+        self.relief_label.configure(text=label)
+
+    def _toggle_schedule(self, key):
+        variable = self.schedule_vars[key]
+        cache = key.startswith("cache_")
+        if self._verifying or self._recovery or (cache and not self.cache_allowed):
+            variable.set(False)
+            return
+        if variable.get():
+            operation = ("Esvaziar o cache de arquivos de todo o Windows" if cache else
+                         "Reduzir a memória residente de até oito processos em segundo plano")
+            trigger = ("a cada 5 minutos, mesmo com RAM livre" if key.endswith("_timer")
+                       else "quando a RAM passar de 80%, no máximo a cada 5 minutos")
+            scope = ("Esta opção vale só até sair do programa." if cache else
+                     "Esta opção vale também nos próximos inícios. Janelas visíveis, foco, apps de "
+                     "interesse e processos do Windows ficam protegidos.")
+            if not messagebox.askyesno(
+                "Agendar limpeza de memória",
+                f"{operation} {trigger}?\n\n{scope}\n\nO modo de um app ficará suspenso. "
+                "A limpeza pode gerar leituras e lentidão. Não há desfazer imediato. "
+                "Desmarque para impedir novas ações. Com MemClean ativo a limpeza é bloqueada.",
+                parent=self, default="no",
+            ):
+                variable.set(False)
+                return
+        self._apply_schedule()
+        if not cache:
+            self._config[key + "_opt_in"] = variable.get()
+            if not self.save_config():
+                messagebox.showwarning("Agenda", "Falha ao salvar. Confira a opção no próximo início.", parent=self)
+
+    def _resume_after_watchdog(self):
+        if self._verifying or not self._recovery:
+            return
+        if not messagebox.askyesno(
+            "Sair da observação protegida",
+            "Retomar as preferências marcadas de foco e memória nesta sessão? "
+            "Mantenha a proteção enquanto investiga as telas azuis. O cache automático continuará desligado.",
+            parent=self, default="no",
+        ):
+            return
+        self._recovery = False
+        self.recovery_btn.grid_remove()
+        for control in self._external_controls:
+            control.configure(state="normal")
+        if not self.cache_allowed:
+            for key in ("cache_high", "cache_timer"):
+                self.schedule_controls[key].configure(state="disabled")
+        self._apply_schedule()
+        self.monitor.set_priority_enabled(self.priority_opt_in)
+        self.monitor.set_hardware_boost_enabled(self.hardware_boost_opt_in)
+        if self.is_running:
+            self.status_label.configure(text=self.running_status_text())
+        logger.info("watchdog_recovery_override session_only=true")
 
     def _toggle_trim(self):
         enabled = self.trim_var.get()
-        if self._verifying:
+        if self._verifying or self._recovery is True:
             self.trim_var.set(False)
             return
         if enabled and not messagebox.askyesno(
@@ -463,6 +588,9 @@ class App(ctk.CTk):
             return
         if self.state() == "withdrawn":
             self._restore_window_foreground()
+        if self._recovery:
+            messagebox.showinfo("Observação protegida", "Limpezas suspensas. Revise a proteção no painel.", parent=self)
+            return
         if not self.is_running:
             messagebox.showinfo("Limpeza de memória", "Inicie a observação e aguarde a leitura do disco.", parent=self)
             return
@@ -472,7 +600,11 @@ class App(ctk.CTk):
     def _confirm_relief(self, item):
         if not self.is_running or item.session.is_set() or self._closing or self._verifying:
             return
-        if item.target:
+        if item.targets:
+            listing = "\n".join(f"• {p.name} (PID {p.pid})   {p.rss / 1048576:.0f} MiB" for p in item.targets)
+            prompt = ("Reduzir a memória residente dos processos abaixo?\n\n" + listing +
+                      "\n\nProcessos ativos ou que mudarem de estado serão ignorados.")
+        elif item.target:
             prompt = (f"Reduzir a memória residente de {item.target.name} (PID {item.target.pid})?\n"
                       f"Uso atual de {item.target.rss / 1048576:.0f} MiB. O programa continuará aberto.")
         else:
@@ -490,11 +622,13 @@ class App(ctk.CTk):
     def _show_relief(self, data):
         result = data["result"]
         messages = {
+            "interrupts": "Atividade elevada de drivers ou interrupções. Limpeza suspensa.",
+            "budget": "Limite de tempo do lote atingido.",
             "disk": "Disco ocupado. Limpeza suspensa.",
             "paging": "Paginação intensa. Limpeza suspensa.",
             "no_counters": "Aguardando medições recentes do disco e da paginação.",
             "memclean": "MemClean ativo. Limpeza suspensa para evitar ações simultâneas.",
-            "no_target": "Nenhum app minimizado elegível com pelo menos 128 MiB.",
+            "no_target": "Nenhum processo elegível com pelo menos 128 MiB.",
             "busy": "Diagnóstico ou limpeza em andamento.",
             "stopped": "Observação ou permissão interrompida.",
             "changed": "O aplicativo mudou de estado. Solicite nova prévia.",
@@ -507,7 +641,9 @@ class App(ctk.CTk):
             "cooldown": "Aguarde 5 minutos após a última limpeza.",
         }
         if result == "applied":
-            text = "Ação concluída"
+            text = "Cache de arquivos limpo" if data["action"] == "file_cache" else "Ação concluída"
+            if "trimmed" in data:
+                text = f"Processos aliviados {data['trimmed']} de {data['selected']}"
             if data.get("rss_decrease_mib") is not None:
                 text += f"   ·   Redução residente {data['rss_decrease_mib']:.1f} MiB"
             if data.get("available_delta_mib") is not None:
@@ -816,10 +952,12 @@ class App(ctk.CTk):
             self.status_label.configure(text=self.running_status_text())
 
     def running_status_text(self):
+        if self._recovery is True:
+            return "Observação protegida • foco e limpezas suspensos"
         if self.monitor.disk_busy:
             if self._pressure_active:
                 return "Disco e memória sob pressão • ajustes pausados"
-            return "Disco lento • ajustes pausados"
+            return "Disco ou interrupções • ajustes pausados"
         if self._pressure_active:
             return "Memória sob pressão • ajustes pausados"
         prio = self.priority_var.get()
@@ -844,6 +982,8 @@ class App(ctk.CTk):
     def _update_combo(self, sorted_apps):
         if "memclean.exe" in sorted_apps:
             self.relief_label.configure(text="MemClean ativo. Alívio externo suspenso para evitar duas limpezas.")
+        elif not self._recovery and not self._verifying and self.relief_label.cget("text").startswith("MemClean ativo"):
+            self.relief_label.configure(text="MemClean encerrado. Valem as opções de memória selecionadas.")
         self.refresh_combo_btn.configure(state='normal')
         self.app_combo.configure(values=sorted_apps or ['Nenhum processo disponível'])
         self.app_combo.set("Selecione um processo...")
@@ -966,6 +1106,9 @@ class App(ctk.CTk):
         menu = pystray.Menu(
             pystray.MenuItem('Abrir Painel', self.show_window, default=True),
             pystray.MenuItem('Marcar lentidão agora', self.mark_slowdown),
+            pystray.MenuItem('Limpar processos em segundo plano…',
+                             lambda icon, item: self._post_ui("relief_request", self._preview_relief, "batch"),
+                             enabled=not self._verifying),
             pystray.MenuItem('Aliviar app minimizado…',
                              lambda icon, item: self._post_ui("relief_request", self._preview_relief, "trim"),
                              enabled=not self._verifying),
@@ -1052,8 +1195,18 @@ class App(ctk.CTk):
         self.after(0, self.destroy)
         logger.info("application_quit_requested")
 
+    def _change_close_behavior(self):
+        if self._verifying:
+            return
+        self._config["quit_on_close"] = self.quit_on_close_var.get()
+        if not self.save_config():
+            messagebox.showwarning("Preferências", "Não foi possível salvar o modo de fechamento.", parent=self)
+
     def on_closing(self):
-        self.withdraw_window()
+        if self.quit_on_close_var.get():
+            self.quit_app()
+        else:
+            self.withdraw_window()
 
 
 if __name__ == "__main__":

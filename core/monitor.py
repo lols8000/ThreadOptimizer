@@ -274,7 +274,7 @@ class ProcessMonitor:
         if self.optimizer.has_pending_restore():
             self.auto_boost_status = "Restauração pendente • novos ajustes pausados"
         elif self._disk_busy:
-            self.auto_boost_status = "Disco lento • ajustes e varreduras automáticas pausados"
+            self.auto_boost_status = "Disco ou interrupções • ajustes e varreduras pausados"
         elif self._pressure:
             self.auto_boost_status = "Pressão de memória • ajustes e grafo pausados"
         elif status:

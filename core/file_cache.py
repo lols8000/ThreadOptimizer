@@ -1,9 +1,13 @@
-"""One-shot file cache request. The monitor never acquires administrative privileges."""
+"""Manual UAC helper or a session-authorized request with an existing quota right."""
+import ctypes as ct
 from pathlib import Path
 import subprocess
 import uuid
 
 import pythoncom
+import pywintypes
+import win32con
+import win32security
 import win32api
 import win32event
 import win32process
@@ -57,6 +61,50 @@ $null = $ready.Set()
 if (!$go.WaitOne(3000)) { exit 13 }
 exit [FileCacheRequest]::Flush()
 """
+
+
+def has_quota_privilege():
+    """Test availability, without changing the token or triggering an elevation dialog."""
+    try:
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+        try:
+            quota = win32security.LookupPrivilegeValue(None, "SeIncreaseQuotaPrivilege")
+            return quota in dict(win32security.GetTokenInformation(token, win32security.TokenPrivileges))
+        finally:
+            token.Close()
+    except (OSError, pywintypes.error):
+        return False
+
+
+def flush_authorized_cache(guard):
+    """Use only an existing right on a disposable impersonation token of this worker."""
+    if not has_quota_privilege():
+        return "permission", None
+    quota = win32security.LookupPrivilegeValue(None, "SeIncreaseQuotaPrivilege")
+    win32security.ImpersonateSelf(win32security.SecurityImpersonation)
+    try:
+        token = win32security.OpenThreadToken(
+            win32api.GetCurrentThread(), win32con.TOKEN_ADJUST_PRIVILEGES | win32con.TOKEN_QUERY, True
+        )
+        try:
+            flag = win32con.SE_PRIVILEGE_ENABLED
+            win32security.AdjustTokenPrivileges(token, False, [(quota, flag)])
+            privileges = dict(win32security.GetTokenInformation(token, win32security.TokenPrivileges))
+            if not privileges.get(quota, 0) & flag:
+                return "permission", None
+            reason = guard()
+            if reason:
+                return reason, None
+            flush = ct.WinDLL("kernel32", use_last_error=True).SetSystemFileCacheSize
+            flush.argtypes = (ct.c_size_t, ct.c_size_t, ct.c_uint32)
+            flush.restype = ct.c_int
+            if not flush(-1, -1, 0):
+                raise ct.WinError(ct.get_last_error())
+            return "applied", None
+        finally:
+            token.Close()
+    finally:
+        win32security.RevertToSelf()
 
 
 def _run_helper(ready, go, handle, guard):

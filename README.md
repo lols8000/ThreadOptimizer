@@ -1,6 +1,6 @@
 # ThreadOptimizer
 
-**Windows · versão 17.3 · Python 3.14**
+**Windows · versão 17.4 · Python 3.14**
 
 O ThreadOptimizer acompanha memória, paginação, CPU e latência de disco para investigar lentidão durante sessões longas. Quando detecta pressão, reduz o próprio trabalho e suspende os ajustes opcionais do aplicativo em foco.
 
@@ -29,12 +29,14 @@ py -3.14 -m venv .venv
 | Observação e diagnóstico | Abertura manual aguarda o início. Sob pressão, o diagnóstico automático registra até cinco consumidores. |
 | Limpeza de caches internos | Ligada, limitada aos dados reconstruíveis do monitor. |
 | Alívio de memória residente | [Manual com prévia ou automático opcional](docs/uso.md#alívio-de-memória). Automação desligada por padrão. |
-| Cache de arquivos do Windows | Somente manual com prévia e autorização de administrador. |
+| Cache de arquivos do Windows | Manual com confirmação. A agenda exige permissão já disponível e aceite por sessão. |
 | Prioridade, afinidade, EcoQoS e prioridade de memória | Desligados. Quando habilitados, o controlador tenta restaurar os valores ao trocar de foco, pausar ou sair. |
 | Inicialização com o Windows | Exige cadastro pelo usuário e vale para a conta atual. |
 | Compressão de memória do Windows | Alteração global, com autorização de administrador e confirmação separada. |
 
-Com `MemClean.exe` ativo, a versão 17.3 suspende as duas operações externas de limpeza para evitar sobreposição. A observação continua. O aplicativo não encerra programas para liberar RAM, não ajusta a GPU e não faz overclock. Os registros ajudam a investigar causas possíveis. Uma amostra isolada não explica um congelamento.
+**Após uma tela azul `0x133`**, a 17.4 inicia em observação protegida se há um registro correspondente nas últimas 24 horas. As opções de foco e limpeza externa ficam suspensas até revisão. Verifique os [sinais de interrupções e drivers](docs/diagnostico.md#tela-azul-e-interrupções) antes de liberar a automação.
+
+O painel **Memory Cleaner** oferece ações manuais e quatro opções independentes. É possível aliviar processos em lote e solicitar o descarte do cache de arquivos quando o uso de RAM supera 80% ou a cada cinco minutos. Leia os [limites e riscos](docs/uso.md#alívio-de-memória). Com `MemClean.exe` ativo, a versão 17.4 suspende as operações externas de limpeza para evitar sobreposição. A observação continua. O aplicativo não encerra programas para liberar RAM, não ajusta a GPU e não faz overclock. Os registros ajudam a investigar causas possíveis. Uma amostra isolada não explica um congelamento.
 
 ## Documentação
 

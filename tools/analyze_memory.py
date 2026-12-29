@@ -148,23 +148,50 @@ def replay(samples):
 
 def relief_summary(events, samples):
     """Compare the first minute after a request to its own session, without inferring causality."""
-    recent = []
-    for item in events[-20:]:
+    by_session = defaultdict(list)
+    for sample in samples:
+        by_session[sample["session"]].append((_date(sample["at"]), sample))
+    recent, changes = [], []
+    for index, item in enumerate(events):
+        applied = item.get("result") == "applied"
+        keep = index >= len(events) - 20
+        if not applied and not keep:
+            continue
         row = {key: item.get(key) for key in (
-            "at", "action", "automatic", "result", "available_delta_mib", "rss_decrease_mib"
+            "at", "action", "automatic", "result", "available_delta_mib", "rss_decrease_mib",
+            "selected", "trimmed", "denied", "interrupted", "unavailable", "elapsed_ms", "trigger"
         )}
-        if item.get("result") == "applied":
+        if applied:
             start = _date(item["at"])
-            nearby = [s for s in samples if s["session"] == item["session"]
-                      and 0 < (_date(s["at"]) - start).total_seconds() <= 60]
+            nearby = []
+            before = after = None
+            for at, sample in by_session[item["session"]]:
+                seconds = (at - start).total_seconds()
+                if -20 <= seconds <= 0:
+                    before = sample.get("ram_available_mib")
+                if 0 < seconds <= 60:
+                    nearby.append(sample)
+                if 45 <= seconds <= 65:
+                    after = sample.get("ram_available_mib")
+            change = None
+            if before is not None and after is not None:
+                change = round(after - before, 1)
+                changes.append(change)
+            row["available_change_1min_mib"] = change
             row["following_minute"] = {
                 "samples": len(nearby),
                 "disk_peak_ms": max((v for s in nearby if (v := peak_latency(s)) is not None), default=None),
                 "page_reads_per_sec": summarize(s.get("page_reads_per_sec") for s in nearby),
                 "ram_available_mib": summarize(s.get("ram_available_mib") for s in nearby),
             }
-        recent.append(row)
-    return {"outcomes": Counter(r.get("result", "unknown") for r in events), "last_20": recent}
+        if keep:
+            recent.append(row)
+    return {
+        "outcomes": Counter(r.get("result", "unknown") for r in events),
+        "available_change_1min_mib": summarize(changes),
+        "lower_available_after_1min": sum(change < 0 for change in changes),
+        "last_20": recent,
+    }
 
 
 def analyze(directory: Path, until=None, *, since=None):
@@ -250,6 +277,8 @@ def analyze(directory: Path, until=None, *, since=None):
                "commit_available_mib", "pages_input_per_sec", "pages_output_per_sec", "page_reads_per_sec",
                "disk_read_latency_ms", "disk_write_latency_ms", "paging_age_seconds", "disk_peak_ms",
                "system_read_latency_ms", "system_write_latency_ms", "disk_queue_avg",
+               "dpc_percent", "interrupt_percent", "dpc_peak_percent", "interrupt_peak_percent",
+               "kernel_paged_mib", "kernel_nonpaged_mib",
                "disk_transfers_per_sec", "process_handles", "process_threads"]
     high_commit = [s for s in samples if (s.get("commit_percent") or 0) >= 90]
     blind = [s for s in high_commit if s["ram_percent"] < 85]

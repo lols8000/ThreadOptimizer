@@ -112,9 +112,11 @@ class AutoPurgeWorker:
         self._diagnostic_thread = None
         self._stop_event = threading.Event()
         self.disk_callback = disk_callback
-        self.disk_busy = False
+        self.disk_busy = self.interrupt_busy = False
         self._paging_lock = threading.Lock()
         self._peak_ms = None
+        self._interrupt_until = 0
+        self._interrupt_peaks = {}
         self._io_block_until = 0
         self._paging_thread = None
         self._paging_generation = None
@@ -135,8 +137,10 @@ class AutoPurgeWorker:
         with self._paging_lock:
             self._stop_event = threading.Event()
             self._paging = self._peak_ms = None
+            self._interrupt_until = 0
+            self._interrupt_peaks.clear()
             self._io_block_until = 0
-            self.disk_busy = False
+            self.disk_busy = self.interrupt_busy = False
         self._policy = PressurePolicy()
         self.ram_stats = RamStats()
         self.cleaner.begin(self._stop_event)
@@ -154,14 +158,29 @@ class AutoPurgeWorker:
             self.worker_thread.join(timeout=0.25)
         logger.info("telemetry_stop_requested")
 
-    def _publish_disk(self, active, latency, reason):
-        # Called under _paging_lock. The callback just signals the focus controller.
-        if self.disk_busy == active:
-            return
-        self.disk_busy = active
-        logger.info("disk_pressure_transition active=%s latency_ms=%s reason=%s", active, latency, reason)
-        if self.disk_callback:
-            self.disk_callback(active)
+    def _publish_disk(self, active, latency, reason, *, interrupts=False):
+        # Keep the two causes distinct in telemetry. Wake the controller only on a state change.
+        previous = self.disk_busy or self.interrupt_busy
+        if self.disk_busy != active:
+            self.disk_busy = active
+            logger.info("disk_pressure_transition active=%s latency_ms=%s reason=%s", active, latency, reason)
+        if self.interrupt_busy != interrupts:
+            self.interrupt_busy = interrupts
+            logger.info("interrupt_guard_transition active=%s", interrupts)
+        if self.disk_callback and previous != (active or interrupts):
+            self.disk_callback(active or interrupts)
+
+    def _track_interrupts(self, now, values):
+        # Aggregate PDH percentages are a load guard, never a per-driver diagnosis.
+        for name in ("dpc", "interrupt"):
+            value = values.get(name + "_percent")
+            if value is None or not 0 <= value <= 100:
+                continue
+            key = name + "_peak_percent"
+            self._interrupt_peaks[key] = max(value, self._interrupt_peaks.get(key, 0))
+            if value >= 5:
+                self._interrupt_until = now + 30
+        return now < self._interrupt_until
 
     def _read_paging(self, stop):
         counters = PagingCounters()
@@ -191,7 +210,9 @@ class AutoPurgeWorker:
                         self._io_block_until = now + 15
                     if latency is not None and (self._peak_ms is None or latency > self._peak_ms):
                         self._peak_ms = latency
-                    self._publish_disk(active, latency, "latency" if latency is not None else "unavailable")
+                    interrupts = self._track_interrupts(now, values)
+                    reason = "latency" if latency is not None else "unavailable"
+                    self._publish_disk(active, latency, reason, interrupts=interrupts)
                 if stop.wait(POLL_SECONDS):
                     break
         finally:
@@ -203,9 +224,12 @@ class AutoPurgeWorker:
             if not self.running or not self._paging:
                 return "no_counters"
             timestamp, values = self._paging
-            if time.monotonic() < self._io_block_until:
+            now = time.monotonic()
+            if now < self._interrupt_until:
+                return "interrupts"
+            if now < self._io_block_until:
                 return "disk"
-            return io_blocked(time.monotonic() - timestamp, values, self.disk_busy)
+            return io_blocked(now - timestamp, values, self.disk_busy)
 
     def _latest_paging(self):
         # Never wait on PDH. A previous session may still be finishing a read.
@@ -218,16 +242,21 @@ class AutoPurgeWorker:
             )
             self._paging_thread.start()
         with self._paging_lock:
+            now = time.monotonic()
             peak, self._peak_ms = self._peak_ms, None
+            peaks, self._interrupt_peaks = self._interrupt_peaks, {}
             if self._paging:
                 timestamp, values = self._paging
-                age = time.monotonic() - timestamp
+                age = now - timestamp
                 if 0 <= age <= STALE_SECONDS:
                     return dict(values, paging_age_seconds=round(age, 2), disk_peak_ms=peak,
-                                disk_pressure=self.disk_busy)
-            self._publish_disk(False, None, "expired")
+                                disk_pressure=self.disk_busy, interrupt_guard=now < self._interrupt_until,
+                                **peaks)
+            self._publish_disk(False, None, "expired", interrupts=now < self._interrupt_until)
         return dict.fromkeys((*PagingCounters.PATHS, "paging_age_seconds", "disk_peak_ms",
-                              "system_read_latency_ms", "system_write_latency_ms")) | {"disk_pressure": False}
+                              "system_read_latency_ms", "system_write_latency_ms")) | {
+            "disk_pressure": self.disk_busy, "interrupt_guard": now < self._interrupt_until, **peaks,
+        }
 
     def collect_memory_pressure_diagnostic(self, own_process=None, *, stop=None, state=None):
         """Serialize manual and automatic scans. Never queue a second expensive enumeration."""
@@ -246,7 +275,8 @@ class AutoPurgeWorker:
         top = []
 
         def cancelled():
-            return (stop is not None and stop.is_set()) or (state is not None and self.disk_busy)
+            return ((stop is not None and stop.is_set()) or
+                    (state is not None and (self.disk_busy or self.interrupt_busy)))
 
         try:
             for pid, name, birth, private, rss, faults in process_memory(
@@ -320,7 +350,7 @@ class AutoPurgeWorker:
         old = self._policy.state
         state = self._policy.evaluate(
             now, ram_percent, commit, available_mib=available_mib, headroom_mib=headroom_mib,
-            diagnostics=self.detailed_diagnostic_enabled and not self.disk_busy,
+            diagnostics=self.detailed_diagnostic_enabled and not (self.disk_busy or self.interrupt_busy),
             cleanup=self.auto_cleanup_enabled,
         )
         if state.active != old.active or state.critical != old.critical:
@@ -331,7 +361,7 @@ class AutoPurgeWorker:
             self.pressure_callback(state, ram_percent, commit, headroom_mib)
         if self.maintenance_callback:
             self.maintenance_callback(state)
-        if state.diagnose and not self.disk_busy:
+        if state.diagnose and not (self.disk_busy or self.interrupt_busy):
             self._request_diagnostic(own_process, state)
         return state.active
 
@@ -412,7 +442,8 @@ class AutoPurgeWorker:
                     "ram_percent": round(memory.percent, 2),
                     **self.ram_stats.add(memory.percent),
                     "ram_available_mib": round(memory.available / 1048576.0, 1),
-                    "ram_used_mib": round(memory.used / 1048576.0, 1),
+                    "ram_used_mib": round(memory.used / MIB, 1),
+                    "ram_total_mib": round(memory.total / MIB, 1) if hasattr(memory, "total") else None,
                     **paging,
                     "commit_available_mib": headroom,
                     "pressure_reason": self._policy.state.reason,
@@ -421,6 +452,8 @@ class AutoPurgeWorker:
                     "commit_total_mib": perf_info["commit_total_mib"],
                     "commit_limit_mib": perf_info["commit_limit_mib"],
                     "system_cache_mib": perf_info["system_cache_mib"],
+                    "kernel_paged_mib": perf_info.get("kernel_paged_mib"),
+                    "kernel_nonpaged_mib": perf_info.get("kernel_nonpaged_mib"),
                     "process_rss_mib": round(own_memory.rss / 1048576.0, 1),
                     "process_private_mib": process_private_mib,
                     "process_threads": process.num_threads(),
@@ -437,7 +470,9 @@ class AutoPurgeWorker:
                 sample_index += 1
                 if self.on_memory_sample:
                     self.on_memory_sample(sample_payload)
-                self.cleaner.observe(memory.percent)
+                # A stalled sample is not a valid trigger. The next normal tick can retry.
+                if sample_payload["sample_duration_ms"] < 1000 and not is_warmup_sample:
+                    self.cleaner.observe(memory.percent)
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 logger.exception("telemetry_process_sample_failed")
             except Exception:

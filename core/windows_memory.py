@@ -62,19 +62,23 @@ class ScanStats:
 
 
 def executable_names():
+    return set(process_images().values())
+
+
+def process_images():
     """Read a single snapshot for the selector, without opening or caching processes."""
     snapshot = _snapshot(TH32CS_SNAPPROCESS, 0)
     if snapshot in (None, INVALID_HANDLE):
         raise ct.WinError(ct.get_last_error())
     try:
-        names = set()
+        names = {}
         entry = _Entry(size=ct.sizeof(_Entry))
         advance = _first
         while advance(snapshot, ct.byref(entry)):
             advance = _next
             name = entry.image.lower()
             if name.endswith(".exe"):
-                names.add(name)
+                names[entry.pid] = name
         if ct.get_last_error() != 18:  # ERROR_NO_MORE_FILES
             raise ct.WinError(ct.get_last_error())
         return names
@@ -146,6 +150,8 @@ def process_memory(stats, *, deadline, limit, cancelled, clock=time.monotonic):
 class PagingCounters:
     """Reuse one localized PDH query on a background thread. First rate needs two reads."""
     PATHS = {
+        "dpc_percent": r"\Processor(_Total)\% DPC Time",
+        "interrupt_percent": r"\Processor(_Total)\% Interrupt Time",
         "swap_percent": r"\Paging File(_Total)\% Usage",
         "pages_input_per_sec": r"\Memory\Pages Input/sec",
         "pages_output_per_sec": r"\Memory\Pages Output/sec",

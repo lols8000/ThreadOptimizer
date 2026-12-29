@@ -14,6 +14,7 @@ venv/
 /ThreadOptimizer*.spec
 !/ThreadOptimizer_V17_2.spec
 !/ThreadOptimizer_V17_3.spec
+!/ThreadOptimizer_V17_4.spec
 
 # Preferências, diagnósticos e histórico local
 /config.json
